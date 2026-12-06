@@ -1,0 +1,31 @@
+# .gitignore for AE EA — rename this file to .gitignore
+#
+# Single-repo: main.py + dashboard.py + run.sh + .env
+# The engine itself writes no files. run.sh writes .env only.
+
+# --- Secrets: NEVER commit ---
+# .env holds TELEGRAM_CHAT_ID + DASHBOARD_TOKEN (mode 600).
+# TELEGRAM_BOT_TOKEN must never be in .env at all — run.sh strips it
+# on load and never writes it. It is prompted every restart, memory only.
+.env
+.env.tmp
+.env.local
+.env.*.local
+.env.backup
+
+# Keep the template committable if you add one:
+# !.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# --- Runtime / local ---
+*.log
+*.tmp
+nohup.out
+.DS_Store
+Thumbs.db
