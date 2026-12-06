@@ -1,31 +1,57 @@
-# .gitignore for AE EA — rename this file to .gitignore
+# AE Fusion - Single Repo (Fixed B) - .gitignore
+# Copy this file to .gitignore in the repo directory.
 #
-# Single-repo: main.py + dashboard.py + run.sh + .env
-# The engine itself writes no files. run.sh writes .env only.
+# Purpose: keep secrets, tokens, and runtime artifacts out of git.
+# Tracked files (do NOT ignore): B-fixed.md, main.py, dashboard.py, run.sh,
+# .gitignore itself, and env.txt (the .env template).
+#
+# If a secret ever gets committed, adding it here does NOT remove it from
+# history - rotate the secret and purge history.
 
-# --- Secrets: NEVER commit ---
-# .env holds TELEGRAM_CHAT_ID + DASHBOARD_TOKEN (mode 600).
-# TELEGRAM_BOT_TOKEN must never be in .env at all — run.sh strips it
-# on load and never writes it. It is prompted every restart, memory only.
+# --- Secrets / credentials - NEVER commit ---
+# .env holds TELEGRAM_CHAT_ID, DASHBOARD_TOKEN, and every other persisted
+# knob. TELEGRAM_BOT_TOKEN must never be in .env at all (run.sh prompts
+# every restart, keeps it in memory only, and strips it from .env on load),
+# but .env is ignored regardless.
 .env
 .env.tmp
 .env.local
 .env.*.local
 .env.backup
+.env.bak
+# Any standalone token / key file, if one is ever created by mistake.
+*.token
+token.txt
+bot_token.txt
+.telegram_token
+*.pem
+*.key
 
-# Keep the template committable if you add one:
-# !.env.example
-
-# --- Python ---
+# --- Python bytecode / caches ---
+# Created by run.sh --check (python3 -m py_compile) and by normal runs.
 __pycache__/
 *.py[cod]
-*.pyo
+*$py.class
 .pytest_cache/
-*.egg-info/
+.mypy_cache/
+.ruff_cache/
 
-# --- Runtime / local ---
+# --- Runtime / logs / temp ---
+# .env.tmp is the atomic-write temp file run.sh uses for .env.
 *.log
 *.tmp
+*.bak
+*~
 nohup.out
+
+# --- Local Python environment ---
+.venv/
+venv/
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+*.swp
+*.swo
 .DS_Store
 Thumbs.db

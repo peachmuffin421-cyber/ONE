@@ -1,3 +1,11 @@
+# Æ Fusion — Single Repo (Fixed B) — dashboard.py
+# Fixed B changes (see B-fixed.md §7, Appendix): remove the POST /orders
+# alias (POST /order is singular only; POST /orders -> 404 not_found);
+# add DELETE /orders (closes all open orders) and DELETE /fvg/<id>
+# (removes the single anchor at merged-list index <id>); keep 404 for
+# unknown routes (there is no 405 anywhere); keep 200 + {"error"} for
+# domain / validation errors; document the read-vs-write auth asymmetry
+# in a comment. Everything else is unchanged from the uploaded dashboard.py.
 # ============================================================
 # UPDATED VERSION - dashboard.py - BB family + Arc-Length restored
 # Fix 1 (kept): JS \' escapes that Python's """ string was eating.
@@ -49,6 +57,19 @@ Binds 127.0.0.1 only. View via Cloud Shell Web Preview.
   Actions: symbol, pause, resume, projection, test_push, order, close, orders, settings, apply_settings, status.
 - Original TWA compat: GET /toasts /signals /ohlcv /fvg /indicators /regime-map /miniapp-state /log /status /orders /settings /projection /diagnostics
 - Controls opt-in: ENABLE_DASHBOARD_CONTROLS=1 + DASHBOARD_TOKEN. Without both, POST /api/control returns 403.
+- Fixed B (B-fixed \u00a77.1, read-vs-write auth asymmetry, intentional and stated
+  here, not hidden): GET reads are unauthenticated by design - the server binds
+  127.0.0.1 only. Writes (POST / DELETE control endpoints) require
+  ENABLE_DASHBOARD_CONTROLS=1 AND a matching DASHBOARD_TOKEN (body `token` or
+  `X-Dashboard-Token` header, hmac.compare_digest); failure -> 403
+  {"error": "controls_disabled_or_bad_token"}. POST /handshake is the only write
+  that does NOT use DASHBOARD_TOKEN (it verifies Telegram initData instead).
+- Fixed B routes: POST /order is singular only - POST /orders -> 404 not_found.
+  DELETE /orders closes all open orders. DELETE /fvg/<id> removes the single
+  anchor at merged-list index <id> (GET /fvg order: engine anchors, then
+  manual); unknown id -> 404 {"error": "fvg_not_found"}. Unknown routes ->
+  404 {"error": "not_found"}. There is no 405 anywhere. Domain / validation
+  errors are 200 + {"error"}, never 500.
 Direct to server in this session. No Telegram WebApp script, no external backend.
 Execution is SIMULATED everywhere: no broker, no MT4 OrderSend, instant fill at last price.
 """
@@ -258,6 +279,44 @@ def _fvg_list():
     for f in list(MANUAL_FVG):
         out.append(dict(f))
     return out
+
+def _delete_fvg_at(idx):
+    """Delete the FVG anchor at merged-list index ``idx`` (B-fixed \u00a77.4).
+
+    ``idx`` is the position in the list ``GET /fvg`` returns (engine anchors
+    first, then manual anchors) - NOT the per-anchor stored ``"idx"`` field,
+    which for manual anchors is its position in MANUAL_FVG at insertion time
+    and can differ from the merged position when engine anchors exist.
+    Engine anchors are removed the same way engine maintenance removes them
+    (``BL.pop`` + ``BL_type.pop`` + ``FVG -= 1``); manual anchors are removed
+    from MANUAL_FVG. Returns the removed entry, or ``None`` when ``idx`` is
+    out of range.
+    """
+    try:
+        n_engine = 0
+        if ENGINE is not None:
+            n_engine = len(list(getattr(ENGINE.state, "BL", []) or []))
+        if idx < 0:
+            return None
+        if idx < n_engine:
+            st = ENGINE.state
+            price = st.BL[idx]
+            typ = st.BL_type[idx] if idx < len(getattr(st, "BL_type", [])) else "top"
+            st.BL.pop(idx)
+            if idx < len(st.BL_type):
+                st.BL_type.pop(idx)
+            try:
+                st.FVG -= 1
+            except Exception:
+                pass
+            return {"price": str(price), "type": str(typ), "source": "engine", "idx": idx}
+        manual_pos = idx - n_engine
+        if 0 <= manual_pos < len(MANUAL_FVG):
+            return MANUAL_FVG.pop(manual_pos)
+        return None
+    except Exception:
+        return None
+
 
 def _ohlcv_list(limit=200):
     out = []
@@ -616,6 +675,12 @@ class _H(BaseHTTPRequestHandler):
         except Exception:
             return {}
     def _check_control_auth(self, body):
+        # B-fixed (\u00a77.1) read-vs-write auth asymmetry, intentional: GET
+        # reads are unauthenticated by design (this server binds 127.0.0.1
+        # only). Only writes go through this check - POST / DELETE control
+        # endpoints require ENABLE_DASHBOARD_CONTROLS=1 AND a matching
+        # DASHBOARD_TOKEN (JSON body `token` or X-Dashboard-Token header).
+        # POST /handshake is the one write that does NOT use this check.
         if not CONTROLS_ENABLED:
             return False
         import hmac
@@ -726,7 +791,11 @@ class _H(BaseHTTPRequestHandler):
             if path == "/symbol":
                 if not self._check_control_auth(body): self._send_json(403, {"error": "controls_disabled_or_bad_token"}); return
                 self._send_json(200, _do_control("symbol", body)); return
-            if path in ("/orders", "/order"):
+            # B-fixed (\u00a77.3): POST /order is singular only. The old plural
+            # alias POST /orders is removed - it falls through to the 404
+            # not_found at the end of do_POST. GET /orders (read-only, above)
+            # is unaffected.
+            if path == "/order":
                 if not self._check_control_auth(body): self._send_json(403, {"error": "controls_disabled_or_bad_token"}); return
                 self._send_json(200, _do_control("order", body)); return
             if path == "/order/close":
@@ -749,12 +818,40 @@ class _H(BaseHTTPRequestHandler):
             try: self._send_json(500, {"error": str(e)})
             except Exception: pass
     def do_DELETE(self):
-        path = self.path.split("?")[0]
+        # B-fixed: same path normalisation as do_GET/do_POST (proxy prefix
+        # strip + trailing-slash strip) so DELETE /fvg/<id> works under
+        # /proxy/8080/ too. Unknown DELETE routes -> 404 not_found; there
+        # is no 405 anywhere in Fixed B.
+        raw_path = self.path.split("?")[0]
+        path = re.sub(r"^/proxy/\d+", "", raw_path) or "/"
+        if len(path) > 1 and path.endswith("/"):
+            path = path.rstrip("/") or "/"
         try:
             if path == "/fvg":
                 body = self._read_json()
                 if not self._check_control_auth(body): self._send_json(403, {"error": "controls_disabled_or_bad_token"}); return
                 self._send_json(200, _do_control("fvg_clear", {})); return
+            if path == "/orders":
+                # B-fixed (\u00a77.4): DELETE /orders closes ALL open orders
+                # -> 200 close_order(all=True) result. GET /orders (read-only)
+                # is unaffected.
+                body = self._read_json()
+                if not self._check_control_auth(body): self._send_json(403, {"error": "controls_disabled_or_bad_token"}); return
+                self._send_json(200, _do_control("close", {"ticket": "all"})); return
+            m = re.fullmatch(r"/fvg/(-?\d+)", path)
+            if m:
+                # B-fixed (\u00a77.4): DELETE /fvg/<id> removes the single
+                # anchor at merged-list index <id>. 200 + removed entry on
+                # success; 404 {"error": "fvg_not_found"} when the index
+                # does not exist. A non-numeric /fvg/<x> is not this route
+                # - it falls through to the generic 404 not_found below.
+                body = self._read_json()
+                if not self._check_control_auth(body): self._send_json(403, {"error": "controls_disabled_or_bad_token"}); return
+                removed = _delete_fvg_at(int(m.group(1)))
+                if removed is None:
+                    self._send_json(404, {"error": "fvg_not_found", "id": m.group(1), "simulated": True}); return
+                fl = _fvg_list()
+                self._send_json(200, {"ok": True, "removed": removed, "fvg": fl, "fvgs": fl, "count": len(fl), "simulated": True}); return
             self._send_json(404, {"error": "not_found", "path": path})
         except (BrokenPipeError, ConnectionResetError):
             pass

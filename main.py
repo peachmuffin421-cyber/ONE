@@ -1,3 +1,11 @@
+# Æ Fusion — Single Repo (Fixed B) — main.py
+# Fixed B changes (see B-fixed.md §5, §10): H/L-gated _signal (no NEUTRAL
+# records/toasts/counts); inverted signal/execution alert calls removed and
+# the alert methods deleted; dead alert-delivery flag and dead IndicatorState
+# removed; indicator null contract via _iA_computed_cols (get_indicator_series
+# + /indicators action return None for columns _normalize never computed);
+# PUSH_DEDUP_WINDOW_MS default 800. Everything else is unchanged from the
+# uploaded main.py.
 # main.py - UPDATED: console-disconnect fix (output-only)
 #  - LOG_LEVEL env controls console verbosity (default INFO)
 #  - Console INFO suppressed during 200-bar history replay (ring /log still keeps all records)
@@ -690,7 +698,7 @@ PUSH_ON_FVG: bool = os.getenv("PUSH_ON_FVG", "1").strip() in ("1", "true", "yes"
 
 PUSH_ON_CLOSE: bool = os.getenv("PUSH_ON_CLOSE", "1").strip() in ("1", "true", "yes")
 
-PUSH_DEDUP_WINDOW_MS: int = int(os.getenv("PUSH_DEDUP_WINDOW_MS", "5000"))
+PUSH_DEDUP_WINDOW_MS: int = int(os.getenv("PUSH_DEDUP_WINDOW_MS", "800"))  # B-fixed: was 5000
 
 SYMBOL: str = os.getenv("SYMBOL", "BTC-USD").strip() or "BTC-USD"
 
@@ -1614,23 +1622,9 @@ class PriceData:
     def spread(self) -> Decimal:
         return self.ask - self.bid
 
-@dataclass
-class IndicatorState:
-    adx: Decimal = Decimal('50.0')
-    stochastic: Decimal = Decimal('50.0')
-    rvi: Decimal = Decimal('50.0')
-    ac: Decimal = Decimal('50.0')
-    force: Decimal = Decimal('50.0')
-    obv: Decimal = Decimal('50.0')
-    ad: Decimal = Decimal('50.0')
-    mfi: Decimal = Decimal('50.0')
-    momentum: Decimal = Decimal('50.0')
-    dem: Decimal = Decimal('50.0')
-    wpr: Decimal = Decimal('50.0')
-    cci: Decimal = Decimal('50.0')
-    rsi: Decimal = Decimal('50.0')
-    ihk_kijun: Decimal = Decimal('50.0')
-    ihk_tenkan: Decimal = Decimal('50.0')
+# B-fixed: dead IndicatorState dataclass removed (defined, never instantiated).
+# The operative matrices are AEI_CoreState.iA/cA/kA/lA; see the null contract
+# on get_indicator_series / _iA_at.
 
 @dataclass
 class Order:
@@ -2002,7 +1996,12 @@ class AEEA_Engine:
         self._com_price_frozen: Decimal = COMMISSION * (self._point_size if self._point_size > Decimal('0.0') else Decimal('0.00001'))
         self.orders: List[Order] = []
         self._next_ticket: int = 1
-        self._alert_delivery_enabled: bool = True
+        # B-fixed: dead alert-delivery flag deleted (was True, never toggled).
+        # Computed-column tracking for the indicator null contract (B-fixed §5.3):
+        # _normalize() adds each column it actually computes; columns never
+        # visited stay uncomputed and read as None via _iA_at /
+        # get_indicator_series, never as a placeholder 50.0.
+        self._iA_computed_cols: set = set()
         self._last_telegram_toast_seq: int = 0
         self._last_dispatch_event: str = ""
         self._last_comment_line: str = ""
@@ -2056,6 +2055,8 @@ class AEEA_Engine:
             st.iA[i] = [Decimal('0.0')] * size
             st.kA[i] = [Decimal('0.0')] * size
             st.lA[i] = [Decimal('0.0')] * size
+        # B-fixed: matrix reset also clears computed-column tracking.
+        self._iA_computed_cols = set()
         st.IHKk = []
         st.IHKt = []
         st.RSI = []
@@ -2213,6 +2214,8 @@ class AEEA_Engine:
             return
         if col_i >= len(st.iA[0]) or col_i >= len(st.cA[0]):
             return
+        # B-fixed: this column is now computed by _normalize().
+        self._iA_computed_cols.add(col_i)
         end = len(self.ohlcv_history)
         window = self.ohlcv_history[end - (j + 1):end]
         close_prices = [d["close"] for d in window]
@@ -4035,15 +4038,16 @@ class AEEA_Engine:
         m_local = st.authoritative_m
         n_local = st.authoritative_n
         self._last_kronecker_bar = st.authoritative_h if st.authoritative_h >= 0 else st.h
+        # B-fixed (P0, B-fixed §5.1): H/L gate. Below the gate there is no
+        # signal — nothing is recorded, toasted, or counted, and there is
+        # no NEUTRAL branch. _last_kronecker_bar above still tracks the
+        # Kronecker evaluation; it is diagnostics, not a signal count.
+        if not (m_local >= 12 or n_local >= 12):
+            return
         self._imbalance_fire_count += 1
         self._last_signal_time = datetime.now()
 
-        if m_local >= 12:
-            signal_type = "BUY"
-        elif n_local >= 12:
-            signal_type = "SELL"
-        else:
-            signal_type = "NEUTRAL"
+        signal_type = "BUY" if m_local >= 12 else "SELL"
 
         regime_idx = st.h - (st.y + 1)
         regime = st.Regime[regime_idx] if 0 <= regime_idx < len(st.Regime) else "Unknown"
@@ -4081,8 +4085,10 @@ class AEEA_Engine:
             "tick": int(st.tick),
             "source": signal_record["source"],
         })
-        if not PUSH_ON_SIGNAL:
-            self._send_signal_alert()
+        # B-fixed: no second alert toast. One signal event -> exactly one
+        # "signal" toast (emitted above via _emit_toast). The old inverted
+        # signal-alert call is deleted, and the signal-alert method itself
+        # is deleted below.
 
     def _on_gaurd(self, inp: int) -> bool:
         """Port of ÆEA.mq4 OnGaurd(inp).
@@ -4491,8 +4497,9 @@ class AEEA_Engine:
             "reason": reason,
             "tick": int(st.tick),
         })
-        if not PUSH_ON_EXECUTION:
-            self._send_execution_alert(event, price, side, ticket, reason)
+        # B-fixed: no second execution toast. _emit_toast above is the
+        # single execution toast. The old inverted execution-alert call is
+        # deleted, and the execution-alert method itself is deleted below.
 
     def _populate_indicator_matrix(self) -> None:
         with _ENGINE_LOCK:
@@ -5147,13 +5154,14 @@ class AEEA_Engine:
 
         self._on_tick(price_data)
 
-    def _send_signal_alert(self) -> None:
-        if not self._alert_delivery_enabled: return
-        st = self.state
-        _emit_toast("alert", {"sub": "signal", "price": str(st.price), "signal": str(st.signal), "tick": st.tick, "type": "BUY" if st.price > st.signal else "SELL"})
-    def _send_execution_alert(self, event: str, price, side: str, ticket: int, reason: str) -> None:
-        if not self._alert_delivery_enabled: return
-        _emit_toast("execution", {"event": event, "price": str(price), "side": side, "ticket": ticket, "reason": reason, "tick": self.state.tick})
+    # B-fixed: signal-alert and execution-alert methods deleted.
+    # They each enqueued a duplicate toast (an "alert" toast / a second
+    # "execution" toast) for an event that already had its single toast,
+    # derived the alert direction from price vs signal instead of the
+    # signal type, and gated on the dead alert-delivery flag. Single
+    # toast path: _emit_toast("signal", ...) in _signal,
+    # _emit_toast("execution", ...) in _emit_execution_toast. Push gating
+    # lives in _format_push_message.
 
     def get_signal_status(self) -> Dict[str, Any]:
         st = self.state
@@ -5280,7 +5288,23 @@ class AEEA_Engine:
             })
         return out
 
-    def get_indicator_series(self, name: str, count: int = 80) -> List[float]:
+    def _iA_at(self, row_idx: int, col_idx: int) -> Optional[float]:
+        # B-fixed (§5.3): indicator null contract. A cell reads as a number
+        # only if _normalize() actually computed its column; otherwise None.
+        # This is what keeps a fresh engine from reporting placeholder 50.0
+        # readings, and keeps genuine 50.0 readings distinguishable from
+        # "not yet computed" (the latter is None, the former is 50.0).
+        try:
+            if col_idx not in self._iA_computed_cols:
+                return None
+            row = self.state.iA[row_idx]
+            if not (0 <= col_idx < len(row)):
+                return None
+            return float(row[col_idx])
+        except Exception:
+            return None
+
+    def get_indicator_series(self, name: str, count: int = 80) -> List[Optional[float]]:
         st = self.state
         idx = INDICATOR_NAMES.index(name) if name in INDICATOR_NAMES else -1
         if idx < 0:
@@ -5294,7 +5318,14 @@ class AEEA_Engine:
                 return [float(v) for v in st.StdDev[-count:]]
             return []
         row = st.iA[idx] if idx < len(st.iA) else []
-        return [float(v) for v in row[-count:]]
+        # B-fixed: map the returned slice back to absolute columns so each
+        # element can be checked against _iA_computed_cols.
+        start = max(0, len(row) - count)
+        out: List[Optional[float]] = []
+        for i, v in enumerate(row[start:]):
+            col = start + i
+            out.append(float(v) if col in self._iA_computed_cols else None)
+        return out
 
     def place_order(self, side: str, lot: Decimal, sl: Decimal, tp: Decimal) -> Dict[str, Any]:
         st = self.state
@@ -6010,13 +6041,11 @@ def _execute_control(action: str, params: Optional[Dict[str, Any]] = None, sourc
             # current Z column of iA.
             st = eng.state
             idx = st.Z - (st.y + 1)
+            # B-fixed (§5.3): values are numbers for computed columns,
+            # None for uncomputed ones — never a placeholder 50.0.
             values = []
             for i in range(13):
-                try:
-                    row = st.iA[i]
-                    values.append(float(row[idx]) if 0 <= idx < len(row) else 50.0)
-                except Exception:
-                    values.append(50.0)
+                values.append(eng._iA_at(i, idx))
             return {"ok": True, "values": values, "names": list(INDICATOR_NAMES_CS),
                     "iATR": float(st.iATR), "iStdDev": float(st.iStdDev),
                     "iIHKk": float(st.iIHKk), "iIHKt": float(st.iIHKt), "simulated": True}
@@ -6260,7 +6289,13 @@ def _bot_format_result(action: str, out: Dict[str, Any]) -> str:
         names = out.get("names") or []
         values = out.get("values") or []
         for i, name in enumerate(names):
-            val = float(values[i]) if i < len(values) else 50.0
+            # B-fixed (§5.3): None means "not yet computed" — show WAITING,
+            # never a placeholder 50.0 bar.
+            raw = values[i] if i < len(values) else None
+            if raw is None:
+                lines.append(f"`{name:8}`    —   (WAITING)")
+                continue
+            val = float(raw)
             bar_len = min(max(int(val) // 10, 0), 10)
             bar = "█" * bar_len + "░" * (10 - bar_len)
             lines.append(f"`{name:8}` {val:6.1f} ({bar})")

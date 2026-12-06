@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# Æ Fusion — Single Repo (Fixed B) — run.sh
+# Fixed B changes (see B-fixed.md §8, Appendix): persist LOG_LEVEL,
+# ARC_PROJECTION_HORIZON, ARC_PROJECTION_DAMPING, MIN_PERIOD_FLOOR,
+# MAX_MIN_GAP in .env (with the main.py defaults); validate them before
+# writing .env; --check unchanged in behaviour. Everything else is
+# unchanged from the uploaded run.sh.
 # AE EA - single repo runner (run.sh) - bot is the relay
 #
 # Bot relay: outbound pushes via sendMessage + inbound via getUpdates polling.
@@ -11,10 +17,17 @@
 # Credential rule (user-specified):
 #   - TELEGRAM_BOT_TOKEN: NEVER saved. Prompted every session restart,
 #     exported in memory for that run only, never written to .env / disk.
-#   - EVERYTHING ELSE: exported and saved to .env, loaded from .env next run.
-#     That is: TELEGRAM_CHAT_ID, SYMBOL, UPDATE_INTERVAL, ENABLE_DASHBOARD,
+#   - Persisted in .env (B-fixed \u00a78 - this is the exact persisted set; a
+#     knob not in this list is not persisted and is not documented as
+#     persisted): TELEGRAM_CHAT_ID, SYMBOL, UPDATE_INTERVAL, ENABLE_DASHBOARD,
 #     DASHBOARD_PORT, ENABLE_DASHBOARD_CONTROLS, DASHBOARD_TOKEN,
-#     plus any PUSH_* vars already in the environment.
+#     PUSH_ON_SIGNAL, PUSH_ON_EXECUTION, PUSH_ON_FVG, PUSH_ON_CLOSE,
+#     PUSH_DEDUP_WINDOW_MS, LOG_LEVEL, ARC_PROJECTION_HORIZON,
+#     ARC_PROJECTION_DAMPING, MIN_PERIOD_FLOOR, MAX_MIN_GAP.
+#     Persisted vars are exported and saved to .env, loaded from .env next
+#     run. ARC_PROJECTION_STEP is read by main.py but is NOT in this set, so
+#     run.sh does not write it to .env (it still passes through untouched if
+#     the shell exported it).
 #
 # .env is gitignored (see .gitignore) and written with mode 600.
 # If .env ever contains a TELEGRAM_BOT_TOKEN line (e.g. from an old run),
@@ -117,7 +130,12 @@ unset _KILL_SKIP
 
 
 # --- Single source of truth for var lists (was 4 copies of PUSH_* list, 3 of the rest) ---
-_NON_TOKEN_VARS=(TELEGRAM_CHAT_ID SYMBOL UPDATE_INTERVAL ENABLE_DASHBOARD DASHBOARD_PORT ENABLE_DASHBOARD_CONTROLS DASHBOARD_TOKEN)
+# B-fixed (\u00a78): LOG_LEVEL, ARC_PROJECTION_HORIZON, ARC_PROJECTION_DAMPING,
+# MIN_PERIOD_FLOOR, MAX_MIN_GAP are persisted in .env like the other
+# non-token vars (written always, with the main.py defaults from section 2).
+# PUSH_* vars are still written / exported only when set, so an unset one
+# keeps whatever main.py defaults to.
+_NON_TOKEN_VARS=(TELEGRAM_CHAT_ID SYMBOL UPDATE_INTERVAL ENABLE_DASHBOARD DASHBOARD_PORT ENABLE_DASHBOARD_CONTROLS DASHBOARD_TOKEN LOG_LEVEL ARC_PROJECTION_HORIZON ARC_PROJECTION_DAMPING MIN_PERIOD_FLOOR MAX_MIN_GAP)
 _PUSH_VARS=(PUSH_ON_SIGNAL PUSH_ON_EXECUTION PUSH_ON_FVG PUSH_ON_CLOSE PUSH_DEDUP_WINDOW_MS)
 _ALL_VARS=("${_NON_TOKEN_VARS[@]}" "${_PUSH_VARS[@]}")
 
@@ -141,7 +159,8 @@ Env overrides (shell-exported vars win over .env, and are saved back):
   TELEGRAM_CHAT_ID SYMBOL UPDATE_INTERVAL ENABLE_DASHBOARD
   DASHBOARD_PORT ENABLE_DASHBOARD_CONTROLS DASHBOARD_TOKEN
   PUSH_ON_SIGNAL PUSH_ON_EXECUTION PUSH_ON_FVG PUSH_ON_CLOSE
-  PUSH_DEDUP_WINDOW_MS
+  PUSH_DEDUP_WINDOW_MS LOG_LEVEL ARC_PROJECTION_HORIZON
+  ARC_PROJECTION_DAMPING MIN_PERIOD_FLOOR MAX_MIN_GAP
 EOF
     exit 0
     ;;
@@ -256,6 +275,15 @@ unset _shell_vars _tmp _v
 : "${DASHBOARD_PORT:=8080}"
 : "${ENABLE_DASHBOARD_CONTROLS:=0}"
 : "${DASHBOARD_TOKEN:=}"
+# B-fixed (\u00a78): defaults for the newly persisted knobs, matching the
+# main.py defaults exactly (LOG_LEVEL INFO, horizon 30, damping 0.94,
+# MIN_PERIOD_FLOOR 3, MAX_MIN_GAP 2), so a first run round-trips them
+# through .env instead of leaving them unset.
+: "${LOG_LEVEL:=INFO}"
+: "${ARC_PROJECTION_HORIZON:=30}"
+: "${ARC_PROJECTION_DAMPING:=0.94}"
+: "${MIN_PERIOD_FLOOR:=3}"
+: "${MAX_MIN_GAP:=2}"
 # PUSH_* keep whatever main.py defaults to when unset; do not force them here.
 
 # --- 2b. Validate config (fail fast with a clear message, not a silent main.py crash) ---
@@ -271,6 +299,32 @@ for _v in ENABLE_DASHBOARD ENABLE_DASHBOARD_CONTROLS; do
   fi
 done
 unset _v
+# B-fixed (\u00a78): validate the newly persisted knobs before writing .env.
+# main.py would crash at import on a non-integer horizon / floor / gap
+# (ValueError) or an unparsable / out-of-range damping (RuntimeError), so
+# fail fast here with a clear message instead of a silent main.py crash.
+# LOG_LEVEL uses main.py's accepted set; anything else would silently fall
+# back to INFO there, so reject it here.
+case "${LOG_LEVEL^^}" in
+  DEBUG|INFO|WARNING|ERROR|CRITICAL) ;;
+  *) echo "LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR, or CRITICAL, got: ${LOG_LEVEL}" >&2; exit 2 ;;
+esac
+for _v in ARC_PROJECTION_HORIZON MIN_PERIOD_FLOOR MAX_MIN_GAP; do
+  if ! [[ "${!_v}" =~ ^[0-9]+$ ]]; then
+    echo "$_v must be a non-negative integer, got: ${!_v}" >&2; exit 2
+  fi
+done
+unset _v
+# ARC_PROJECTION_DAMPING must parse as a Decimal in (0, 1) - the same rule
+# main.py enforces at import. A bad value makes python3 exit non-zero
+# (traceback suppressed); run.sh then reports it with a clear message.
+# python3 is already required (see _preflight); if it is missing, skip
+# this check here and let _preflight fail fast with its own message.
+if command -v python3 >/dev/null 2>&1; then
+  if ! ARC_DAMPING_CHECK="${ARC_PROJECTION_DAMPING}" python3 -c 'import os, sys; from decimal import Decimal; d = Decimal(os.environ["ARC_DAMPING_CHECK"].strip()); sys.exit(0 if Decimal(0) < d < Decimal(1) else 1)' 2>/dev/null; then
+    echo "ARC_PROJECTION_DAMPING must parse as a Decimal in (0, 1), got: ${ARC_PROJECTION_DAMPING}" >&2; exit 2
+  fi
+fi
 
 # --- 2c. --check: preflight + compile + report, then exit before any prompt or .env write ---
 if [ "$_CHECK_ONLY" = "1" ]; then
