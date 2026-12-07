@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # Æ Fusion — Single Repo (Fixed B) — run.sh
+# AUDIT FIX (File 3): PUSH_ON_CLOSE is now live in main.py (File 1:
+# close formatter branch + close_order producer). run.sh already
+# persisted / exported it, so no new var is needed. This file adds
+# two fail-fast guards: PUSH_* value validation (§2b) and a --check
+# fidelity guard (§2c) that fails if the Files 1-2 audit fixes are
+# missing (stale main.py / dashboard.py).
 # Fixed B changes (see B-fixed.md §8, Appendix): persist LOG_LEVEL,
 # ARC_PROJECTION_HORIZON, ARC_PROJECTION_DAMPING, MIN_PERIOD_FLOOR,
 # MAX_MIN_GAP in .env (with the main.py defaults); validate them before
@@ -299,6 +305,28 @@ for _v in ENABLE_DASHBOARD ENABLE_DASHBOARD_CONTROLS; do
   fi
 done
 unset _v
+# AUDIT FIX (File 3): validate PUSH_* before writing .env / exporting.
+# main.py parses PUSH_ON_* leniently — only "1" / "true" / "yes" mean
+# ON, anything else silently means OFF — so a typo like
+# PUSH_ON_CLOSE=2 or PUSH_ON_CLOSE=on would silently disable pushes.
+# Fail fast here instead. The accepted set is exactly the values
+# main.py treats as meaningful (on: 1/true/yes; off: 0/false/no);
+# anything else, including "True" / "TRUE" (which main.py reads as
+# OFF), is rejected so the file and the engine can never disagree.
+for _v in PUSH_ON_SIGNAL PUSH_ON_EXECUTION PUSH_ON_FVG PUSH_ON_CLOSE; do
+  if [ -n "${!_v:-}" ]; then
+    case "${!_v}" in
+      0|1|true|false|yes|no) ;;
+      *) echo "$_v must be 0, 1, true, false, yes, or no, got: ${!_v}" >&2; exit 2 ;;
+    esac
+  fi
+done
+unset _v
+if [ -n "${PUSH_DEDUP_WINDOW_MS:-}" ]; then
+  if ! [[ "${PUSH_DEDUP_WINDOW_MS}" =~ ^[0-9]+$ ]]; then
+    echo "PUSH_DEDUP_WINDOW_MS must be a non-negative integer, got: ${PUSH_DEDUP_WINDOW_MS}" >&2; exit 2
+  fi
+fi
 # B-fixed (\u00a78): validate the newly persisted knobs before writing .env.
 # main.py would crash at import on a non-integer horizon / floor / gap
 # (ValueError) or an unparsable / out-of-range damping (RuntimeError), so
@@ -332,6 +360,18 @@ if [ "$_CHECK_ONLY" = "1" ]; then
   python3 -m py_compile main.py || exit 2
   if [ -f dashboard.py ]; then python3 -m py_compile dashboard.py || exit 2; fi
   echo "check OK: main.py + dashboard.py compile." >&2
+  # AUDIT FIX (File 3): fidelity guard. --check must fail if the
+  # Files 1-2 audit fixes are missing, so a stale main.py /
+  # dashboard.py can never pass --check and then run silently
+  # unfixed. Markers are code, not comments, so a reworded comment
+  # cannot trip them. --check only; normal runs are unchanged.
+  if ! grep -q 'if kind == "close":' main.py; then echo "check FAIL: main.py is missing the close formatter branch (audit Fix 3)." >&2; exit 2; fi
+  if ! grep -q '_emit_toast("close"' main.py; then echo "check FAIL: main.py is missing the close toast producer (audit Fix 3)." >&2; exit 2; fi
+  if ! grep -q 'if emit_toast:' main.py; then echo "check FAIL: main.py is missing the _Top/_Bott emit_toast gate (audit Fix 1)." >&2; exit 2; fi
+  if [ -f dashboard.py ]; then
+    if ! grep -q '"ticket": t.get("ticket"' dashboard.py; then echo "check FAIL: dashboard.py _state() is missing the ticket/closed/idx toast projection (audit File 2)." >&2; exit 2; fi
+  fi
+  echo "check OK: audit fixes present (close branch + producer, emit_toast gate, ticket projection)." >&2
   echo "check OK: SYMBOL=${SYMBOL} UPDATE_INTERVAL=${UPDATE_INTERVAL} ENABLE_DASHBOARD=${ENABLE_DASHBOARD} DASHBOARD_PORT=${DASHBOARD_PORT} ENABLE_DASHBOARD_CONTROLS=${ENABLE_DASHBOARD_CONTROLS}" >&2
   if [ -n "${TELEGRAM_CHAT_ID:-}" ]; then echo "check OK: TELEGRAM_CHAT_ID is set (value not shown)." >&2; else echo "check note: TELEGRAM_CHAT_ID is empty - a normal run would prompt for it once and save it to .env." >&2; fi
   echo "check OK: TELEGRAM_BOT_TOKEN is never read from .env and never written to .env." >&2

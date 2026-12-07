@@ -396,6 +396,18 @@ def _cs_exec(event: str) -> str:
         return _EXEC_CS_MAP[event]
     return "ℰ_" + str(event)
 
+# AUDIT DECISION (Sin/Sine, FF Family (c)): the "sin"/"sine" entries
+# below are RESERVED forward-compatible CS glyphs — they are
+# deliberately NOT emitted in Fixed B. Rationale: _on_goe/_on_toe
+# already emit the single signal toast for the event (Fixed B push
+# rule: one toast per signal event, no second alert toast for the
+# same event), and the FF Sin.-vs-Sine. distinction is preserved in
+# this port as the "Sig." vs "Sign." log lines in _on_goe/_on_toe.
+# The FF's OnGaurd(-1) edge-case Sin/Sine block was therefore not
+# ported as a second toast producer. The formatter branch, CS map,
+# and dedup key keep sin/sine working if a future spec decision ever
+# re-enables them as producers — do not delete them as "dead code"
+# without that decision.
 _ALERT_CS_MAP: Dict[str, str] = {
     "long": "𝒮_Long",
     "short": "𝒮_Short",
@@ -1410,8 +1422,9 @@ def _format_push_message(kind: str, payload: Dict[str, Any]) -> Optional[str]:
     if kind == "close" and not PUSH_ON_CLOSE:
         return None
     # C-A2: alerts are signal-class events (they fire on the same signal
-    # path as the Long/Short/Sin./Sine. Alerts in the FF's OnTick), so
-    # they reuse the PUSH_ON_SIGNAL gate.
+    # path as the Long/Short Alerts in the FF's OnTick), so they reuse
+    # the PUSH_ON_SIGNAL gate. Sin/Sine are NOT emitted in Fixed B
+    # (see the AUDIT DECISION note on _ALERT_CS_MAP).
     if kind == "alert" and not PUSH_ON_SIGNAL:
         return None
     if kind == "signal":
@@ -1463,6 +1476,27 @@ def _format_push_message(kind: str, payload: Dict[str, Any]) -> Optional[str]:
             f"*Price:* `{_md_escape(payload.get('price'))}`\n"
             f"*Idx:* {_md_escape(payload.get('idx', '—'))}\n"
             f"*Execution:* SIMULATED\n"
+            f"💎 Natalia Tanyatia"
+        )
+    if kind == "close":
+        # AUDIT FIX 3: this branch did not exist. The gate above
+        # (PUSH_ON_CLOSE) ran, but the formatter then fell through to
+        # `return None`, so a close toast could never produce a push.
+        # Producer is the manual close_order() below — the single
+        # user-initiated close event. Engine _A()/_B() closes keep
+        # their execution toasts (A/B events) and do NOT also emit
+        # a close toast for the same close.
+        ticket = payload.get("ticket", -1)
+        ticket_str = f"#{ticket}" if ticket != -1 else "all"
+        closed = payload.get("closed", [])
+        closed_str = ", ".join(f"#{t}" for t in closed) if closed else "—"
+        return (
+            f"✂️ *ÆEA Close*\n"
+            f"*Ticket:* {_md_escape(ticket_str)}\n"
+            f"*Closed:* {_md_escape(closed_str)}\n"
+            f"*Price:* `{_md_escape(payload.get('price'))}`\n"
+            f"*Tick:* {_md_escape(payload.get('tick', '—'))}\n"
+            f"*Execution:* SIMULATED - no broker, no real fill\n"
             f"💎 Natalia Tanyatia"
         )
     if kind == "alert":
@@ -4029,12 +4063,6 @@ class AEEA_Engine:
         st = self.state
         if st.price <= Decimal('0.0'):
             return
-        st.ab = not st.ba
-        st.count = 0
-        st.toll = 0
-        st.tally = " "
-        st.signal = st.price
-
         m_local = st.authoritative_m
         n_local = st.authoritative_n
         self._last_kronecker_bar = st.authoritative_h if st.authoritative_h >= 0 else st.h
@@ -4042,8 +4070,19 @@ class AEEA_Engine:
         # signal — nothing is recorded, toasted, or counted, and there is
         # no NEUTRAL branch. _last_kronecker_bar above still tracks the
         # Kronecker evaluation; it is diagnostics, not a signal count.
+        # AUDIT FIX 4: gate is checked BEFORE any live-signal mutation.
+        # Previously _signal assigned st.signal / count / toll / tally
+        # and then returned below the gate, leaving a live st.signal set
+        # to the current price with no record — and since _on_goe/_on_toe
+        # early-return while st.signal != 0, that stranded signal blocked
+        # further Goe/Toe evaluation until dispatch cleared it.
         if not (m_local >= 12 or n_local >= 12):
             return
+        st.ab = not st.ba
+        st.count = 0
+        st.toll = 0
+        st.tally = " "
+        st.signal = st.price
         self._imbalance_fire_count += 1
         self._last_signal_time = datetime.now()
 
@@ -4458,13 +4497,18 @@ class AEEA_Engine:
             st.bL = price_str
             logger.info(f"▲ Top(): Blue FVG line at {price_str}, FVG={st.FVG}, idx={anchor_idx}")
             created = True
-        _emit_toast("fvg", {
-            "action": "commit" if created else "duplicate",
-            "type": "top",
-            "price": price_str,
-            "idx": int(len(st.BL) - 1) if created else int(st.FVG),
-            "tick": int(st.tick),
-        })
+        # AUDIT FIX 1: honour emit_toast. The anchor commit above is
+        # unconditional (state); only the toast is gated. Dispatch
+        # subblocks call _Top(emit_toast=False) because they already
+        # emitted their execution toast for the same event.
+        if emit_toast:
+            _emit_toast("fvg", {
+                "action": "commit" if created else "duplicate",
+                "type": "top",
+                "price": price_str,
+                "idx": int(len(st.BL) - 1) if created else int(st.FVG),
+                "tick": int(st.tick),
+            })
 
     def _Bott(self, emit_toast: bool = True) -> None:
         st = self.state
@@ -4479,13 +4523,15 @@ class AEEA_Engine:
             st.bL = price_str
             logger.info(f"▼ Bott(): Red FVG line at {price_str}, FVG={st.FVG}, idx={anchor_idx}")
             created = True
-        _emit_toast("fvg", {
-            "action": "commit" if created else "duplicate",
-            "type": "bott",
-            "price": price_str,
-            "idx": int(len(st.BL) - 1) if created else int(st.FVG),
-            "tick": int(st.tick),
-        })
+        # AUDIT FIX 1: honour emit_toast. See _Top above.
+        if emit_toast:
+            _emit_toast("fvg", {
+                "action": "commit" if created else "duplicate",
+                "type": "bott",
+                "price": price_str,
+                "idx": int(len(st.BL) - 1) if created else int(st.FVG),
+                "tick": int(st.tick),
+            })
 
     def _emit_execution_toast(self, event: str, price: Decimal, side: str, ticket: int, reason: str) -> None:
         st = self.state
@@ -5390,7 +5436,16 @@ class AEEA_Engine:
                     break
         logger.info(f"📝 close_order: closed={closed}")
         if closed:
-            self._emit_execution_toast("ManualClose", st.price, "CLOSE", closed[0] if len(closed) == 1 else -1, "manual")
+            # AUDIT FIX 3: manual close is the ONE producer of kind
+            # "close", gated by PUSH_ON_CLOSE in _format_push_message.
+            # It replaces the old execution "ManualClose" toast so a
+            # manual close produces exactly one toast, of kind close.
+            _emit_toast("close", {
+                "ticket": int(closed[0]) if len(closed) == 1 else -1,
+                "closed": [int(t) for t in closed],
+                "price": str(st.price),
+                "tick": int(st.tick),
+            })
         return {"ok": True, "closed": closed}
 
     def list_orders(self) -> List[Dict[str, Any]]:
