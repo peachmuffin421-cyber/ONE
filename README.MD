@@ -1,9 +1,9 @@
-# **Æ Fusion: Single Repo** *(Fixed B)*
+# **Æ Fusion: Single Repo**
 Simulated trading engine with a Telegram bot relay and a local dashboard, in three files. No broker, no real fills, no webhook, no external dependencies.
 
 Every order, push, and dashboard response is marked simulated. That is permanent, not a placeholder.
 
-The authoritative spec is `B-fixed.md`. This README is the operator guide for the three code files that implement it. If this README and `B-fixed.md` ever disagree, `B-fixed.md` wins.
+This README is the operator guide for the three code files.
 
 This README documents the post-audit updated files. The audit found four defects in `main.py` and fixed them: (1) `_Top` / `_Bott` ignored their `emit_toast` parameter, (2) the Sin/Sine question was left undecided, (3) `PUSH_ON_CLOSE` was dead — no formatter branch and no producer, (4) `_signal` mutated live state before checking the H/L gate. Files 2–3 carry the matching updates: the dashboard keeps `ticket` / `closed` / `idx` on toasts, and `run.sh` validates `PUSH_*` and guards `--check` against stale files. Each fix is marked below.
 
@@ -14,7 +14,6 @@ This README documents the post-audit updated files. The audit found four defects
 | `main.py` | Engine, Telegram bot relay, push formatting, feed, indicators, signals, FVG, orders, projection |
 | `dashboard.py` | HTTP server plus TWA-like HTML page. Serves the dashboard and the JSON API |
 | `run.sh` | Config, validation, prompts, `.env` handling, launcher |
-| `B-fixed.md` | Fixed B spec. The buildable spec for this repo |
 | `.env` | Your local config. Never committed. Created from `env.txt` |
 | `env.txt` | `.env` template with the exact persisted set and defaults |
 | `.gitignore` | Keeps `.env`, tokens, bytecode, logs, and temp files out of git |
@@ -73,7 +72,7 @@ If the dashboard port is already in use, `run.sh` kills only the process listeni
 
 ### Persisted set
 
-This is the exact Fixed B persisted set. A knob not in this list is not persisted and is not documented as persisted.
+This is the exact persisted set. A knob not in this list is not persisted and is not documented as persisted.
 
 | Key | Default | Notes |
 |---|---|---|
@@ -88,7 +87,7 @@ This is the exact Fixed B persisted set. A knob not in this list is not persiste
 | `PUSH_ON_EXECUTION` | `1` | Push gate for execution kind |
 | `PUSH_ON_FVG` | `1` | Push gate for FVG kind |
 | `PUSH_ON_CLOSE` | `1` | Push gate for close kind. Live since the audit fix: manual `close_order` is its only producer (see Push). Before the fix this knob was dead — no formatter branch, no producer |
-| `PUSH_DEDUP_WINDOW_MS` | `800` | Same `(kind, payload)` key within this window is dropped. Fixed B changed this from `5000` |
+| `PUSH_DEDUP_WINDOW_MS` | `800` | Same `(kind, payload)` key within this window is dropped. Previously `5000` |
 | `LOG_LEVEL` | `INFO` | Console only. Must be `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
 | `ARC_PROJECTION_HORIZON` | `30` | Bars. `main.py` clamps to `4` to `120` |
 | `ARC_PROJECTION_DAMPING` | `0.94` | Must parse as a Decimal in `(0, 1)` |
@@ -129,7 +128,7 @@ Write auth: `POST` control endpoints require `ENABLE_DASHBOARD_CONTROLS=1` AND a
 
 `POST /handshake` is the only write that does not use `DASHBOARD_TOKEN`. It verifies Telegram `initData` instead (see below).
 
-CORS: `Access-Control-Allow-Origin: *` on JSON responses and on `OPTIONS` (`GET, POST, OPTIONS`; headers `Content-Type, X-Dashboard-Token`). There is no allowlist mode in Fixed B.
+CORS: `Access-Control-Allow-Origin: *` on JSON responses and on `OPTIONS` (`GET, POST, OPTIONS`; headers `Content-Type, X-Dashboard-Token`). There is no allowlist mode.
 
 ### Error convention
 
@@ -138,7 +137,7 @@ CORS: `Access-Control-Allow-Origin: *` on JSON responses and on `OPTIONS` (`GET,
 - HTTP `404` with `{"error": "not_found", "path": ...}` for unknown routes.
 - HTTP `401` only for handshake `initData` failure.
 - HTTP `500` only for an unexpected server exception in the handler itself, never for a validation error.
-- There is no `405` in Fixed B. Any client or test asserting `405` is asserting a behaviour that does not exist.
+- There is no `405`. Any client or test asserting `405` is asserting a behaviour that does not exist.
 - Every JSON response carries `"simulated": true`, except the HTML page itself.
 
 ### GET endpoints
@@ -154,7 +153,7 @@ CORS: `Access-Control-Allow-Origin: *` on JSON responses and on `OPTIONS` (`GET,
 | `GET /bollinger` | `{"periods", "mult", "upper_color", "lower_color", "closes", "family", "simulated"}`. Periods 3 to 60, population stdev, multiplier 2.0, close, shift 0, `None` where fewer than `period` closes exist, no mid band drawn, upper green `#00ff88`, lower white `#ffffff`, graded alpha 0.06 (p3) to 0.28 (p60) |
 | `GET /fvg` | `{"fvgs", "fvg", "count", "simulated"}`. `fvgs` and `fvg` are the same list of `{"price", "type", "source", "idx"}` |
 | `GET /indicators?name=RSI` | `{"name", "series", "count", "simulated"}`. `series` is a list of numbers or `null`, not a bare list. Default `name=RSI` |
-| `GET /regime-map` | `{"regime_map", "simulated"}`. Not a bare list. Entries carry `index`, `regime`, `k`, `l`, `premium`, `discount`, `hh`, `ll`. No per-entry m/n in Fixed B |
+| `GET /regime-map` | `{"regime_map", "simulated"}`. Not a bare list. Entries carry `index`, `regime`, `k`, `l`, `premium`, `discount`, `hh`, `ll`. No per-entry m/n |
 | `GET /log` | `{"logs", "log", "count", "simulated"}`. `logs` and `log` are the same list |
 | `GET /status`, `/orders`, `/settings`, `/projection`, `/diagnostics` | Read-only control results, unauthenticated |
 | `GET /handshake` | Liveness only. No auth, no state change |
@@ -170,20 +169,20 @@ CORS: `Access-Control-Allow-Origin: *` on JSON responses and on `OPTIONS` (`GET,
 | `POST /projection/refresh` | Token | Recomputes projection, returns `get_projection()` |
 | `POST /symbol` | Token | `{"symbol"}` goes to `change_symbol`. Empty symbol returns current-symbol state, not an error |
 | `POST /order` | Token | Singular only. `{"side", "lot", "sl", "tp"}` goes to `place_order`. Returns `{"ok", "ticket", "side", "entry", "sl", "tp", "simulated", "note": "SIMULATED - instant fill at last price, no broker"}` |
-| `POST /orders` | None | Does not exist in Fixed B. `404 not_found`. The old plural alias is removed |
-| `POST /order/close` | Token | `{"ticket"}` or `{"ticket": "all"}` goes to `close_order`. Missing or unparseable ticket is `200 {"error": "ticket_required - use /close <ticket\|all>", "simulated"}`. Never `500` |
+| `POST /orders` | None | Does not exist. `404 not_found`. The old plural alias is removed |
+| `POST /order/close` | Token | `{"ticket"}` or `{"ticket": "all"}` goes to `close_order`. Missing or unparseable ticket is `200 {"error": "ticket_required - use /close <ticket|all>", "simulated"}`. Never `500` |
 | `POST /reset` | Token | Resets the topological branch, preserves history |
 | `POST /settings` | Token | `{"action": "apply_settings", ...}` equivalent. Validates ranges. On validation failure returns `200 {"error": "validation", "detail", "simulated"}` |
-| `POST /fvg` | Token | `{"action": "clear" \| "delete"}` goes to `fvg_clear`. Otherwise goes to `fvg_add` (`{"price", "type"}`; missing price is `200 {"error": "price_required", "simulated"}`) |
-| Any other `POST` (`/step`, `/cs-feedback`, `/encode-syllable`, `/teach`, `/say`, `/crawler-enqueue`, `/notify-aea`, `/fvg/<id>`, ...) | None | `404 not_found`. These are parent-spec routes, not Fixed B routes |
+| `POST /fvg` | Token | `{"action": "clear" | "delete"}` goes to `fvg_clear`. Otherwise goes to `fvg_add` (`{"price", "type"}`; missing price is `200 {"error": "price_required", "simulated"}`) |
+| Any other `POST` (`/step`, `/cs-feedback`, `/encode-syllable`, `/teach`, `/say`, `/crawler-enqueue`, `/notify-aea`, `/fvg/<id>`, ...) | None | `404 not_found`. These are parent-spec routes, not single-repo routes |
 
 ### DELETE endpoints
 
 | Route | Auth | Behaviour |
 |---|---|---|
 | `DELETE /fvg` | Token | Clears all FVG anchors. `200` `fvg_clear` result |
-| `DELETE /orders` | Token | New in Fixed B. Closes all open orders. `200` `close_order(all=True)` result |
-| `DELETE /fvg/<id>` | Token | New in Fixed B. Removes the single anchor at index `<id>`. `200` on success, `404 {"error": "fvg_not_found"}` when the index does not exist |
+| `DELETE /orders` | Token | Closes all open orders. `200` `close_order(all=True)` result |
+| `DELETE /fvg/<id>` | Token | Removes the single anchor at index `<id>`. `200` on success, `404 {"error": "fvg_not_found"}` when the index does not exist |
 | Any other `DELETE` | None | `404 not_found` |
 
 ### Control actions
@@ -244,7 +243,7 @@ No `volume` field. No `order` wrapper object with `status` in the single-repo or
 
 ### Projection
 
-Fixed B documents the projection that exists. It does not claim `P_arc = s/r`, and it does not add `s`, `r`, `P_arc`, or `deviation` fields.
+This README documents the projection that exists. It does not claim `P_arc = s/r`, and it does not add `s`, `r`, `P_arc`, or `deviation` fields.
 
 - `ARC_PROJECTION_HORIZON` default 30, clamped to `4` to `120`.
 - `ARC_PROJECTION_DAMPING` default `0.94`, must parse as `Decimal` in `(0, 1)`.
@@ -255,7 +254,7 @@ Fixed B documents the projection that exists. It does not claim `P_arc = s/r`, a
 - Cosine is the exact-`Fraction` Taylor implementation (`_rational_cos`).
 - `GET /projection` returns `{"symbol", "path", "meta", "computed_at", "current_price", "signal_level", "regime", "trigger", "simulated"}`. `meta` carries `kind`, `horizon`, `price_now`, `signal_now`, `regime`, `slope`, `amplitude`, `center`, `damping`, `provider`.
 
-The Fusion `P_arc = s/r` projection (damping `D=0.01`, `X_period=300`) is explicitly out of scope for Fixed B. If it is ever built, it is a new endpoint and field set, not a silent replacement of this one.
+The Fusion `P_arc = s/r` projection (damping `D=0.01`, `X_period=300`) is explicitly out of scope for this repo. If it is ever built, it is a new endpoint and field set, not a silent replacement of this one.
 
 ### Bollinger
 
@@ -298,7 +297,7 @@ One signal event goes through one toast path (`_emit_toast`). There is no second
 
 Close kind (audit fix): the single producer of kind `close` is the manual `close_order` (dashboard Close button, `/close`, `POST /order/close`, `DELETE /orders`). It is gated by `PUSH_ON_CLOSE` in `_format_push_message`, which has a real `close` branch — before the fix the gate ran but the formatter fell through to `None`, so a close toast could never produce a push. Engine `_A()` / `_B()` closes are not close-kind producers; they keep their execution toasts.
 
-Sin/Sine (audit decision): no Sin/Sine toast is emitted in Fixed B. The `sin` / `sine` entries in the alert CS map, formatter, and dedup key are reserved forward-compatible support — they keep working if a future spec decision re-enables them — but they have no producer today. The FF Sin.-vs-Sine. distinction is preserved as the `Sig.` vs `Sign.` log lines in `_on_goe` / `_on_toe`. Emitting a Sin/Sine toast alongside the signal toast would break the one-toast-per-signal-event rule above, so the FF's `OnGaurd(-1)` edge-case Sin/Sine block was deliberately not ported as a second toast producer.
+Sin/Sine (audit decision): no Sin/Sine toast is emitted here. The `sin` / `sine` entries in the alert CS map, formatter, and dedup key are reserved forward-compatible support — they keep working if a future spec decision re-enables them — but they have no producer today. The FF Sin.-vs-Sine. distinction is preserved as the `Sig.` vs `Sign.` log lines in `_on_goe` / `_on_toe`. Emitting a Sin/Sine toast alongside the signal toast would break the one-toast-per-signal-event rule above, so the FF's `OnGaurd(-1)` edge-case Sin/Sine block was deliberately not ported as a second toast producer.
 
 Dedup: same `(kind, payload)` key within `PUSH_DEDUP_WINDOW_MS` (default `800`) is dropped.
 
@@ -308,7 +307,7 @@ Toasts still land in the dashboard toast buffer even when pushes are off. That i
 
 Persisted across restarts: the `.env` set in the Configuration section above.
 
-In-memory only, lost on restart: bot offset, toasts, orders, manual FVGs, and settings. A restart re-polls from offset 0. Telegram dedups by `update_id` on the server side. The bot must not act twice on the same `update_id` if offsets are ever persisted in future. For Fixed B, in-memory is the documented behaviour.
+In-memory only, lost on restart: bot offset, toasts, orders, manual FVGs, and settings. A restart re-polls from offset 0. Telegram dedups by `update_id` on the server side. The bot must not act twice on the same `update_id` if offsets are ever persisted in future. In-memory is the documented behaviour.
 
 ## Security notes
 
@@ -328,7 +327,7 @@ In-memory only, lost on restart: bot offset, toasts, orders, manual FVGs, and se
 | `run.sh --check` exits `2` with `check FAIL: ... audit ...` | The fidelity guard found a stale file: the `main.py` / `dashboard.py` in the directory is missing one of the audit fixes. Replace it with the updated file and re-run `--check` |
 | Port still in use | Another process is listening on `DASHBOARD_PORT`. `run.sh` kills only the listener on that port. If it survives, stop it manually or set a different `DASHBOARD_PORT` |
 | Dashboard says controls disabled or bad token | `ENABLE_DASHBOARD_CONTROLS` must be `1` and `DASHBOARD_TOKEN` must match, in the JSON body as `token` or as the `X-Dashboard-Token` header |
-| `POST /orders` returns `404` | Correct. The old plural alias was removed in Fixed B. Use `POST /order` (singular) |
+| `POST /orders` returns `404` | Correct. The old plural alias is removed. Use `POST /order` (singular) |
 | `GET /api/control` returns `404` | Correct. That route does not exist. Use `POST /api/control` |
 | `POST /order/close` with no ticket returns `200` with an error | Correct. Missing or unparseable ticket is `200 {"error": "ticket_required ..."}`, never `500` |
 | No live price after `/symbol <PAIR>` | Feed failure. The bot returns the translated "no live price" message. Check the symbol is in `SYMBOL_MAP`, check the feed chain, and try `/probe` |
@@ -338,13 +337,13 @@ In-memory only, lost on restart: bot offset, toasts, orders, manual FVGs, and se
 
 ## Verification
 
-`B-fixed.md` section 10 lists the acceptance checks for the fixed code files, run with a mock harness (no network, no Telegram): signal gate, push gate, indicator nulls, Bollinger agreement within `1e-9`, endpoint codes (including `POST /orders` to `404`, `DELETE /orders` to `200`, `DELETE /fvg/<id>` to `200` or `404 fvg_not_found`, `GET /api/control` to `404`, `POST /api/control {action: "fvg_add"}` to `200`, `POST /order/close` with no ticket to `200` with `ticket_required`), handshake (`401` for fake `initData`, `200` with the `user` from inside signed initData), USDT routing strings, `run.sh --check` (exit `0`, no prompt, no `.env` write, no engine; `LOG_LEVEL` and `ARC_*` round-trip through `.env`), dedup within `800 ms` to one send, and no `405` anywhere.
+Acceptance checks for the code files, run with a mock harness (no network, no Telegram): signal gate, push gate, indicator nulls, Bollinger agreement within `1e-9`, endpoint codes (including `POST /orders` to `404`, `DELETE /orders` to `200`, `DELETE /fvg/<id>` to `200` or `404 fvg_not_found`, `GET /api/control` to `404`, `POST /api/control {action: "fvg_add"}` to `200`, `POST /order/close` with no ticket to `200` with `ticket_required`), handshake (`401` for fake `initData`, `200` with the `user` from inside signed initData), USDT routing strings, `run.sh --check` (exit `0`, no prompt, no `.env` write, no engine; `LOG_LEVEL` and `ARC_*` round-trip through `.env`), dedup within `800 ms` to one send, and no `405` anywhere.
 
 Audit checks, same harness: `_Top(False)` / `_Bott(False)` commit the anchor without toasting; below-gate `_signal` leaves `signal == 0` while above-gate still fires; `close_order` emits one `kind="close"` toast and the `close` formatter is gated by `PUSH_ON_CLOSE`; `_state()` carries `ticket` / `closed` / `idx` on toasts; `run.sh --check` fails on `PUSH_ON_CLOSE=2` and on stale `main.py` / `dashboard.py`.
 
-## Explicitly NOT in Fixed B
+## Explicitly NOT in This Repo
 
-Fixed B does not claim, implement, or expose any of the following. This is a scope decision, not an omission:
+This repo does not claim, implement, or expose any of the following. This is a scope decision, not an omission:
 
 - Parent 17-file bundle: `app.py`, `worker.js`, `index.html`, `index.htm`, Cloudflare Worker or Heroku deployment, `wrangler.toml`, `app.json`.
 - `python-telegram-bot` (stdlib `urllib` instead).
@@ -356,4 +355,4 @@ Fixed B does not claim, implement, or expose any of the following. This is a sco
 - Fusion projection `P_arc = s/r` (see Projection above).
 - Parent order shape (`volume`, `order: {...status}`), parent `/miniapp-state` shape (`feed`, `aeea`, `seed`, `cs`, `acoustization`), parent endpoint inventory (`/step`, `/teach`, `/say`, `/seed`, `/seed-state`, `/trajectory`, `/proof-trace`, `/symbols`, `/feed`, `/codex`, `/aea-history`, `/aea-notification`, `/notify-aea`, `/cs-feedback`).
 - A real Telegram Mini App. The dashboard is a TWA-like page served from `127.0.0.1`. It loads no `telegram-web-app.js` and calls no `Telegram.WebApp` APIs. `Telegram.WebApp.sendData()` is referenced only in a comment explaining the `web_app_data` inbound path.
-- Sin/Sine toast emission. Reserved CS glyphs only (see Push). The FF Sin.-vs-Sine. distinction is log-only in Fixed B.
+- Sin/Sine toast emission. Reserved CS glyphs only (see Push). The FF Sin.-vs-Sine. distinction is log-only in this repo.

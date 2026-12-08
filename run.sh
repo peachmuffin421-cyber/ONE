@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 # Æ Fusion — Single Repo (Fixed B) — run.sh
+# POST-AUDIT FIX (audit follow-up, this file):
+#  --check no longer rewrites .env at all: a .env containing a
+#  TELEGRAM_BOT_TOKEN line used to have that line stripped in place
+#  even on --check, contradicting "--check: no .env write". --check now
+#  loads .env through a filtered stream (token line excluded) instead
+#  of stripping the file. Normal runs still strip the line from the
+#  file, as before. --check also gains fidelity guards for the
+#  post-audit fvg_clear / fvg_add fixes, so stale files fail --check.
 # AUDIT FIX (File 3): PUSH_ON_CLOSE is now live in main.py (File 1:
 # close formatter branch + close_order producer). run.sh already
 # persisted / exported it, so no new var is needed. This file adds
@@ -37,7 +45,9 @@
 #
 # .env is gitignored (see .gitignore) and written with mode 600.
 # If .env ever contains a TELEGRAM_BOT_TOKEN line (e.g. from an old run),
-# it is stripped on load and never written back.
+# it is stripped on load and never written back - on a normal run. On
+# --check the line is excluded from the load without touching the file,
+# so --check truly performs no .env write.
 #
 # This script runs main.py in the FOREGROUND with `exec`, so Ctrl+C stops
 # the engine and all engine output goes straight to this console.
@@ -252,11 +262,21 @@ for _v in "${_ALL_VARS[@]}"; do
   fi
 done
 if [ -f .env ]; then
-  _strip_token_line .env
-  set -a
-  # shellcheck disable=SC1091
-  source .env
-  set +a
+  if [ "$_CHECK_ONLY" = "1" ]; then
+    # POST-AUDIT FIX: --check must not write .env. Load it through a
+    # filtered stream (token line excluded) instead of stripping the
+    # file in place - the file is left byte-for-byte untouched.
+    set -a
+    # shellcheck disable=SC1091
+    source <(grep -v -E '^[[:space:]]*(export[[:space:]]+)?TELEGRAM_BOT_TOKEN[[:space:]]*=' .env || true)
+    set +a
+  else
+    _strip_token_line .env
+    set -a
+    # shellcheck disable=SC1091
+    source .env
+    set +a
+  fi
 fi
 # Restore shell-exported values (they take precedence over .env).
 # FIX: "${_shell_vars[@]:-}" expands to ONE empty string when the array is
@@ -371,6 +391,14 @@ if [ "$_CHECK_ONLY" = "1" ]; then
   if [ -f dashboard.py ]; then
     if ! grep -q '"ticket": t.get("ticket"' dashboard.py; then echo "check FAIL: dashboard.py _state() is missing the ticket/closed/idx toast projection (audit File 2)." >&2; exit 2; fi
   fi
+  # POST-AUDIT FIX: fidelity guards for the fvg fixes, so a stale
+  # main.py / dashboard.py can never pass --check and then run with
+  # fvg_clear clearing manual anchors only, or fvg_add storing "abc".
+  if ! grep -q 'st.BL.clear()' main.py; then echo "check FAIL: main.py is missing the fvg_clear engine-anchor clear (post-audit fix)." >&2; exit 2; fi
+  if ! grep -q 'invalid_price' main.py; then echo "check FAIL: main.py is missing the fvg_add numeric-price validation (post-audit fix)." >&2; exit 2; fi
+  if ! grep -q '_clear_engine_fvg_anchors()' dashboard.py; then echo "check FAIL: dashboard.py is missing the fvg_clear engine-anchor clear (post-audit fix)." >&2; exit 2; fi
+  if ! grep -q 'invalid_price' dashboard.py; then echo "check FAIL: dashboard.py is missing the fvg_add numeric-price validation (post-audit fix)." >&2; exit 2; fi
+  if ! grep -q 'st.IHKk\[j\]' main.py; then echo "check FAIL: main.py is missing the IchimokuK/T series bookkeeping (post-audit fix)." >&2; exit 2; fi
   echo "check OK: audit fixes present (close branch + producer, emit_toast gate, ticket projection)." >&2
   echo "check OK: SYMBOL=${SYMBOL} UPDATE_INTERVAL=${UPDATE_INTERVAL} ENABLE_DASHBOARD=${ENABLE_DASHBOARD} DASHBOARD_PORT=${DASHBOARD_PORT} ENABLE_DASHBOARD_CONTROLS=${ENABLE_DASHBOARD_CONTROLS}" >&2
   if [ -n "${TELEGRAM_CHAT_ID:-}" ]; then echo "check OK: TELEGRAM_CHAT_ID is set (value not shown)." >&2; else echo "check note: TELEGRAM_CHAT_ID is empty - a normal run would prompt for it once and save it to .env." >&2; fi

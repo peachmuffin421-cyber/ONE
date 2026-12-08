@@ -1,4 +1,13 @@
 # Æ Fusion — Single Repo (Fixed B) — dashboard.py
+# POST-AUDIT FIXES (audit follow-up, this file):
+#  1. fvg_clear now clears ENGINE anchors too (BL/BL_type/FVG/bL) via
+#     _clear_engine_fvg_anchors(), so DELETE /fvg and POST /fvg clear
+#     really clear all anchors - the old code cleared manual anchors
+#     only while claiming to clear all.
+#  2. fvg_add rejects a non-numeric price (invalid_price) and normalises
+#     type "bottom" -> "bott".
+#  3. GET /toasts?since=<non-integer> now returns 400 invalid_since
+#     instead of silently falling back to the last 40 toasts.
 # AUDIT FIX (File 2): _state() toast projection now carries
 # "ticket" / "closed" / "idx", so the kind="close" toast added in
 # main.py (File 1) survives /api/state with its ticket intact
@@ -429,18 +438,47 @@ def _state():
         "signal_tick": getattr(st, "signal_tick", None), "engine_initialized": bool(sig.get("engine_initialized", getattr(st, "FG", False))),
         }
 
+def _clear_engine_fvg_anchors():
+    """Remove every engine FVG anchor: BL / BL_type cleared, FVG reset to
+    -1 (its empty value) and bL reset to the empty placeholder. Mirrors
+    what main.py _maintain_fvg_lines() does per popped anchor (BL.pop +
+    BL_type.pop + FVG -= 1), applied to the whole list."""
+    try:
+        if ENGINE is None:
+            return
+        st = ENGINE.state
+        st.BL.clear()
+        st.BL_type.clear()
+        st.FVG = -1
+        st.bL = "   "
+    except Exception:
+        pass
+
+
 def _do_control(action, params):
     action = str(action or "").strip()
     if action == "fvg_add":
         try:
             price = str(params.get("price", "")).strip(); typ = str(params.get("type", "top")).strip().lower()
-            if price:
-                MANUAL_FVG.append({"price": price, "type": typ if typ in ("top", "bott", "bottom") else "top", "source": "manual", "idx": len(MANUAL_FVG)})
-                return {"ok": True, "fvg": _fvg_list(), "fvgs": _fvg_list(), "simulated": True}
+            if not price:
+                return {"error": "price_required", "simulated": True}
+            # POST-AUDIT FIX: a non-numeric price must not be stored - it
+            # can never render (parseFloat -> NaN) and pollutes /fvg.
+            try:
+                Decimal(price)
+            except Exception:
+                return {"error": "invalid_price", "detail": f"price must be numeric, got: {price}", "simulated": True}
+            # POST-AUDIT FIX: normalise "bottom" -> "bott", the only
+            # bottom type _Bott() / the chart ever produce or match.
+            typ = "bott" if typ in ("bott", "bottom") else "top"
+            MANUAL_FVG.append({"price": price, "type": typ, "source": "manual", "idx": len(MANUAL_FVG)})
+            return {"ok": True, "fvg": _fvg_list(), "fvgs": _fvg_list(), "simulated": True}
         except Exception as e: return {"error": str(e), "simulated": True}
-        return {"error": "price_required", "simulated": True}
     if action == "fvg_clear":
-        MANUAL_FVG.clear(); return {"ok": True, "fvg": _fvg_list(), "fvgs": _fvg_list(), "simulated": True}
+        # POST-AUDIT FIX: clear BOTH lists. The old code cleared the
+        # manual list only, so DELETE /fvg and POST /fvg clear left
+        # every engine anchor in place while claiming to clear all.
+        MANUAL_FVG.clear(); _clear_engine_fvg_anchors(); return {"ok": True, "fvg": _fvg_list(), "fvgs": _fvg_list(), "simulated": True}
     m = _main_module()
     if m is not None and hasattr(m, "_execute_control"):
         try: return m._execute_control(action, params, source="dashboard", engine=ENGINE)
@@ -779,6 +817,14 @@ class _H(BaseHTTPRequestHandler):
             if path == "/toasts":
                 from urllib.parse import urlparse, parse_qs
                 qs = parse_qs(urlparse(self.path).query); since = (qs.get("since") or [None])[0]
+                # POST-AUDIT FIX: an unparsable since used to silently
+                # fall back to the last 40 toasts. Reject it instead so
+                # a polling client cannot mistake a fallback for fresh data.
+                if since is not None:
+                    try:
+                        int(since)
+                    except Exception:
+                        self._send_json(400, {"error": "invalid_since", "detail": f"since must be an integer seq, got: {since}", "simulated": True}); return
                 self._send_json(200, _toast_state(since)); return
             if path == "/signals":
                 st = _state(); sig_hist = st.get("recent_signals", []) if isinstance(st, dict) else []

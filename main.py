@@ -1,4 +1,16 @@
 # Æ Fusion — Single Repo (Fixed B) — main.py
+# POST-AUDIT FIXES (audit follow-up, this file):
+#  1. fvg_clear now clears ENGINE anchors too (BL/BL_type/FVG/bL) and
+#     returns the merged engine+manual list on every path - the old code
+#     cleared manual anchors only but returned [], implying empty.
+#  2. fvg_add rejects a non-numeric price (invalid_price) and normalises
+#     type "bottom" -> "bott"; fvg_add now also returns the merged list.
+#  3. _normalize() now writes the IHKk/IHKt series (like ATR/StdDev in
+#     _unify), so get_indicator_series("IchimokuK"/"IchimokuT") is no
+#     longer always [].
+#  4. FeedClient._get(): equities no longer need SYMBOL_MAP membership
+#     to try Stooq first - any non-FX/index, non-futures symbol tries
+#     Stooq then Yahoo, matching the spec ("equities: Stooq then Yahoo").
 # Fixed B changes (see B-fixed.md §5, §10): H/L-gated _signal (no NEUTRAL
 # records/toasts/counts); inverted signal/execution alert calls removed and
 # the alert methods deleted; dead alert-delivery flag and dead IndicatorState
@@ -1266,7 +1278,12 @@ class FeedClient:
         symbol = self.active_symbol(); interval = params.get("interval", "1m"); limit = params.get("limit", "200")
         if _is_crypto(symbol): fns = [_fetch_kraken, _fetch_binance, _fetch_coingecko, _fetch_yahoo]
         elif _is_futures(symbol): fns = [_fetch_stooq, _fetch_yahoo]
-        elif symbol in SYMBOL_MAP and not _is_fx_or_index(symbol): fns = [_fetch_stooq, _fetch_yahoo]
+        # POST-AUDIT FIX: equities try Stooq first regardless of
+        # SYMBOL_MAP membership. The old `symbol in SYMBOL_MAP` gate sent
+        # any unlisted equity straight to Yahoo, contradicting the spec
+        # ("equities: Stooq then Yahoo"). FX/index symbols (handled below
+        # by the else) stay Yahoo-only; crypto/futures were handled above.
+        elif not _is_fx_or_index(symbol): fns = [_fetch_stooq, _fetch_yahoo]
         else: fns = [_fetch_yahoo]
         errors = []
         for fn in fns:
@@ -2482,6 +2499,17 @@ class AEEA_Engine:
         else:
             st.iIHKk = ihk_curr["kijun"]
             st.iIHKt = ihk_curr["tenkan"]
+        # POST-AUDIT FIX: keep the IHKk/IHKt series in step with the
+        # scalars, exactly like ATR/StdDev in _unify(). The lists were
+        # reset to [] and never written, so
+        # get_indicator_series("IchimokuK"/"IchimokuT") always returned [].
+        # Assignment (not append) keeps replay/live re-runs idempotent.
+        if len(st.IHKk) <= j:
+            st.IHKk.extend([Decimal('0.0')] * (j + 1 - len(st.IHKk)))
+        if len(st.IHKt) <= j:
+            st.IHKt.extend([Decimal('0.0')] * (j + 1 - len(st.IHKt)))
+        st.IHKk[j] = st.iIHKk
+        st.IHKt[j] = st.iIHKt
 
     def _compute_adx(self, high, low, close, period: int) -> Decimal:
         if len(close) < 2 * period + 1 or period <= 0:
@@ -5851,6 +5879,46 @@ def _dashboard_manual_fvg():
     except Exception:
         return []
 
+
+def _merged_fvg_list(eng):
+    """Merged FVG list in GET /fvg order: engine anchors, then manual.
+
+    Used by fvg_add / fvg_clear so both paths return the same shape the
+    dashboard returns, instead of the manual-only list (which made a
+    non-empty engine list look empty after fvg_clear).
+    """
+    out = []
+    try:
+        if eng is not None:
+            st = eng.state
+            for i, p in enumerate(list(getattr(st, "BL", []) or [])):
+                t = st.BL_type[i] if i < len(getattr(st, "BL_type", []) or []) else "top"
+                out.append({"price": str(p), "type": str(t), "source": "engine", "idx": i})
+    except Exception:
+        pass
+    try:
+        out.extend(_dashboard_manual_fvg())
+    except Exception:
+        pass
+    return out
+
+
+def _clear_engine_fvg_anchors(eng):
+    """Remove every engine FVG anchor: BL / BL_type cleared, FVG reset to
+    -1 (its empty value) and bL reset to the empty placeholder. Mirrors
+    what _maintain_fvg_lines() does per popped anchor (BL.pop +
+    BL_type.pop + FVG -= 1), applied to the whole list."""
+    try:
+        if eng is None:
+            return
+        st = eng.state
+        st.BL.clear()
+        st.BL_type.clear()
+        st.FVG = -1
+        st.bL = "   "
+    except Exception:
+        pass
+
 def _dashboard_engine():
     dm = _dashboard_module()
     try:
@@ -6204,22 +6272,40 @@ def _execute_control(action: str, params: Optional[Dict[str, Any]] = None, sourc
             price = str(params.get("price", "")).strip()
             if not price:
                 return {"error": "price_required", "simulated": True}
+            # POST-AUDIT FIX: a non-numeric price must not be stored - it
+            # can never render (parseFloat -> NaN) and pollutes /fvg.
+            try:
+                Decimal(price)
+            except Exception:
+                return {"error": "invalid_price", "detail": f"price must be numeric, got: {price}", "simulated": True}
+            # POST-AUDIT FIX: normalise "bottom" -> "bott", the only
+            # bottom type _Bott() / the chart ever produce or match.
             typ = str(params.get("type", "top")).strip().lower()
+            typ = "bott" if typ in ("bott", "bottom") else "top"
             dm = _dashboard_module()
             if dm is not None:
                 try:
-                    dm.MANUAL_FVG.append({"price": price, "type": typ if typ in ("top", "bott", "bottom") else "top", "source": "manual", "idx": len(dm.MANUAL_FVG)})
+                    dm.MANUAL_FVG.append({"price": price, "type": typ, "source": "manual", "idx": len(dm.MANUAL_FVG)})
                 except Exception as e:
                     return {"error": str(e), "simulated": True}
-            return {"ok": True, "fvg": _dashboard_manual_fvg(), "fvgs": _dashboard_manual_fvg(), "simulated": True}
+            merged = _merged_fvg_list(eng)
+            return {"ok": True, "fvg": merged, "fvgs": merged, "simulated": True}
         if action == "fvg_clear":
+            # POST-AUDIT FIX: clear BOTH lists. The old code cleared the
+            # manual list only, left every engine anchor in BL, and still
+            # returned fvg: [] - a list that claimed empty while anchors
+            # remained. Engine anchors are cleared the same way
+            # _maintain_fvg_lines() removes them, and the merged list is
+            # returned so callers see the true (now empty) state.
             dm = _dashboard_module()
             if dm is not None:
                 try:
                     dm.MANUAL_FVG.clear()
                 except Exception:
                     pass
-            return {"ok": True, "fvg": [], "fvgs": [], "simulated": True}
+            _clear_engine_fvg_anchors(eng)
+            merged = _merged_fvg_list(eng)
+            return {"ok": True, "fvg": merged, "fvgs": merged, "simulated": True}
         if action == "health":
             try:
                 ss = eng.get_signal_status() if eng is not None else {}
